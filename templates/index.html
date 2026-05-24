@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TransitAI | Public Transportation Demand Forecasting</title>
+    <!-- Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Bootstrap CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
+    <!-- Plotly -->
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <!-- Custom CSS -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+    <!-- Navbar -->
+    <nav class="navbar navbar-expand-lg navbar-dark bg-glass border-bottom border-secondary fixed-top">
+        <div class="container-fluid px-4">
+            <a class="navbar-brand fw-bold d-flex align-items-center gap-2" href="#">
+                <i class="bi bi-train-front text-primary"></i>
+                Transit<span class="text-primary">AI</span>
+            </a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-theme="dark" data-bs-target="#navbarNav">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="navbarNav">
+                <ul class="navbar-nav ms-auto">
+                    <li class="nav-item">
+                        <a class="nav-link active" href="#"><i class="bi bi-speedometer2 me-1"></i> Dashboard</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="#" id="themeToggle"><i class="bi bi-moon-stars me-1" id="themeIcon"></i> Theme</a>
+                    </li>
+                    <li class="nav-item ms-lg-3">
+                        <button class="btn btn-outline-primary btn-sm rounded-pill mt-1" onclick="window.print()">
+                            <i class="bi bi-download me-1"></i> Report
+                        </button>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <div class="container-fluid mt-5 pt-4">
+        <div class="row px-lg-4">
+            
+            <!-- Sidebar / Info Panel -->
+            <div class="col-lg-3 mb-4 d-flex flex-column gap-4">
+                <div class="card glass-card border-0 shadow-lg">
+                    <div class="card-body p-4">
+                        <h5 class="card-title fw-bold text-gradient mb-3">Project Overview</h5>
+                        <p class="card-text text-muted small">
+                            A machine learning system forecasting public transportation passenger demand using SARIMA. 
+                            Optimizes resource allocation during peak hours to reduce overcrowding.
+                        </p>
+                        
+                        <hr class="border-secondary my-4">
+                        
+                        <h6 class="fw-bold mb-3"><i class="bi bi-database me-2"></i>Dataset Statistics</h6>
+                        <ul class="list-group list-group-flush bg-transparent small mb-4">
+                            <li class="list-group-item bg-transparent text-white border-secondary px-0 d-flex justify-content-between">
+                                <span>Total Records</span> <span class="badge bg-primary rounded-pill">{{ total_rows }}</span>
+                            </li>
+                            <li class="list-group-item bg-transparent text-white border-secondary px-0 d-flex justify-content-between">
+                                <span>Latest Data</span> <span class="badge bg-secondary rounded-pill">{{ last_date }}</span>
+                            </li>
+                            <li class="list-group-item bg-transparent text-white border-secondary px-0 d-flex justify-content-between">
+                                <span>Resolution</span> <span class="badge bg-secondary rounded-pill">Hourly</span>
+                            </li>
+                        </ul>
+
+                        <h6 class="fw-bold mb-3"><i class="bi bi-robot me-2"></i>SARIMA Model Metrics</h6>
+                        <div class="row g-2 mb-2">
+                            <div class="col-12">
+                                <div class="p-2 rounded bg-dark border border-secondary text-center">
+                                    <span class="d-block text-muted small">Mean Absolute Error (MAE)</span>
+                                    <span class="fs-5 fw-bold text-success">{{ metrics.mae }}</span>
+                                </div>
+                            </div>
+                            <div class="col-6">
+                                <div class="p-2 rounded bg-dark border border-secondary text-center">
+                                    <span class="d-block text-muted small">RMSE</span>
+                                    <span class="fs-6 fw-bold text-info">{{ metrics.rmse }}</span>
+                                </div>
+                            </div>
+                            <div class="col-6">
+                                <div class="p-2 rounded bg-dark border border-secondary text-center">
+                                    <span class="d-block text-muted small">MAPE</span>
+                                    <span class="fs-6 fw-bold text-warning">{{ metrics.mape }}%</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Upload Card -->
+                <div class="card glass-card border-0 shadow-lg">
+                    <div class="card-body p-4">
+                        <h6 class="fw-bold mb-3"><i class="bi bi-cloud-upload me-2"></i>Upload New Dataset</h6>
+                        <p class="text-muted small mb-3">Upload a CSV file to retrain the SARIMA model.</p>
+                        <form id="uploadForm">
+                            <div class="mb-3">
+                                <input class="form-control form-control-sm bg-dark text-white border-secondary" type="file" id="csvFile" accept=".csv" required>
+                            </div>
+                            <button type="submit" class="btn btn-outline-primary btn-sm w-100 rounded-pill" id="uploadBtn">
+                                Upload & Retrain
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Dashboard Content -->
+            <div class="col-lg-9">
+                
+                <!-- Make Prediction Section -->
+                <div class="card glass-card mb-4 border-0 shadow-lg glow-border">
+                    <div class="card-body p-4">
+                        <h4 class="card-title fw-bold mb-4">Forecast Future Demand</h4>
+                        <form id="predictionForm" class="row g-3 align-items-end">
+                            <div class="col-md-5">
+                                <label for="targetDatetime" class="form-label text-muted small">Select Future Date & Time</label>
+                                <input type="datetime-local" class="form-control bg-dark border-secondary text-white" id="targetDatetime" required>
+                            </div>
+                            <div class="col-md-3">
+                                <button type="submit" class="btn btn-primary w-100 rounded-pill fw-bold" id="predictBtn">
+                                    <i class="bi bi-lightning-charge me-1"></i> Predict
+                                </button>
+                            </div>
+                        </form>
+                        
+                        <!-- Results panel (hidden by default) -->
+                        <div id="resultPanel" class="mt-4 p-4 rounded bg-dark border border-secondary d-none slide-up">
+                            <div class="row align-items-center">
+                                <div class="col-md-6 text-center border-end border-secondary">
+                                    <p class="text-muted small mb-1">Expected Passenger Count</p>
+                                    <h1 class="display-4 fw-bold text-white mb-0" id="resCount">--</h1>
+                                </div>
+                                <div class="col-md-6 text-center">
+                                    <p class="text-muted small mb-1">Demand Status</p>
+                                    <h3 class="fw-bold mb-0" id="resStatus">--</h3>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Charts Section -->
+                <div class="row g-4 mb-4">
+                    <!-- Forecast Plot -->
+                    <div class="col-12">
+                        <div class="card glass-card border-0 shadow-lg">
+                            <div class="card-body p-3">
+                                <div id="plot_forecast" class="chart-container" style="height: 400px;"></div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Historical Plot -->
+                    <div class="col-md-6">
+                        <div class="card glass-card border-0 shadow-lg">
+                            <div class="card-body p-3">
+                                <div id="plot_hist" class="chart-container" style="height: 350px;"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Seasonality Plot -->
+                    <div class="col-md-6">
+                        <div class="card glass-card border-0 shadow-lg">
+                            <div class="card-body p-3">
+                                <div id="plot_seasonal" class="chart-container" style="height: 350px;"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <!-- Pass JSON data to JS -->
+    <script>
+        const plotHistData = {{ plot_hist_json | safe }};
+        const plotSeasonalData = {{ plot_seasonal_json | safe }};
+        const plotForecastData = {{ plot_forecast_json | safe }};
+        const lastDate = "{{ last_date }}";
+    </script>
+    
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <!-- Custom JS -->
+    <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+</body>
+</html>
