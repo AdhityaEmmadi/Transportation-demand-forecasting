@@ -77,9 +77,9 @@ def generate_dataset(num_rows=20000, output_dir='dataset', filename='transport_d
     print(f"Dataset generated successfully at {filepath}")
     
     # Delete the old trained model if it exists to force a retrain
-    if os.path.exists('sarima_model.pkl'):
-        os.remove('sarima_model.pkl')
-        print("Old SARIMA model deleted. It will be retrained on the next run.")
+    if os.path.exists('xgboost_model.pkl'):
+        os.remove('xgboost_model.pkl')
+        print("Old XGBoost model deleted. It will be retrained on the next run.")
         
     return df
 

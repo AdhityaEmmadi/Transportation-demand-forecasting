@@ -13,6 +13,10 @@ document.addEventListener('DOMContentLoaded', function() {
         Plotly.newPlot('plot_forecast', plotForecastData.data, plotForecastData.layout, {responsive: true});
     }
 
+    if (typeof plotResidData !== 'undefined' && plotResidData) {
+        Plotly.newPlot('plot_resid', plotResidData.data, plotResidData.layout, {responsive: true});
+    }
+
     // Set minimum datetime for input to be the last date in dataset
     const datetimeInput = document.getElementById('targetDatetime');
     if (datetimeInput && typeof lastDate !== 'undefined') {

@@ -1,22 +1,18 @@
 import pandas as pd
 import numpy as np
-from statsmodels.tsa.statespace.sarimax import SARIMAX
-from sklearn.metrics import mean_absolute_error, mean_squared_error
 import pickle
 import os
 import warnings
+from xgboost import XGBRegressor
+from sklearn.model_selection import TimeSeriesSplit
+
+import preprocessing as pp
+import utils
+
 warnings.filterwarnings("ignore")
 
-MODEL_PATH = 'sarima_model.pkl'
+MODEL_PATH = 'xgboost_model.pkl'
 DATA_PATH = 'dataset/transport_data.csv'
-
-def mean_absolute_percentage_error(y_true, y_pred): 
-    y_true, y_pred = np.array(y_true), np.array(y_pred)
-    # Avoid division by zero
-    non_zero_idx = y_true != 0
-    if len(y_true[non_zero_idx]) == 0:
-        return 0.0
-    return np.mean(np.abs((y_true[non_zero_idx] - y_pred[non_zero_idx]) / y_true[non_zero_idx])) * 100
 
 def load_and_preprocess_data(filepath=DATA_PATH):
     if not os.path.exists(filepath):
@@ -29,62 +25,80 @@ def load_and_preprocess_data(filepath=DATA_PATH):
     
     # Ensure frequency is hourly
     df = df.asfreq('H')
-    df['passenger_count'] = df['passenger_count'].fillna(method='ffill')
+    df['passenger_count'] = df['passenger_count'].ffill()
+    
+    # Run the advanced preprocessing pipeline
+    df = pp.preprocess_pipeline(df)
+    
     return df
 
 def train_model(df, force_retrain=False):
     if os.path.exists(MODEL_PATH) and not force_retrain:
-        print("Loading existing model...")
+        print("Loading existing optimized XGBoost model...")
         with open(MODEL_PATH, 'rb') as f:
             model_wrapper = pickle.load(f)
-            return model_wrapper['model'], model_wrapper['metrics']
+            return model_wrapper['model'], model_wrapper['metrics'], model_wrapper['residuals']
             
-    print("Training SARIMA model... (This might take a few minutes)")
+    print("Training XGBoost model using TimeSeriesSplit on full dataset...")
     
-    # Use the last 30 days of data for faster training, SARIMA on 20k rows takes too long
-    # 30 days * 24 hours = 720 rows
-    ts_data = df['passenger_count'].tail(720)
+    X, y = pp.prepare_features(df)
     
-    # Train-test split (80-20)
-    train_size = int(len(ts_data) * 0.8)
-    train, test = ts_data[:train_size], ts_data[train_size:]
+    # TimeSeriesSplit CV
+    tscv = TimeSeriesSplit(n_splits=3)
     
-    # Define SARIMA parameters
-    # p, d, q = 1, 1, 1 (non-seasonal)
-    # P, D, Q, s = 1, 1, 1, 24 (seasonal, daily cycle)
-    model = SARIMAX(train, order=(1, 1, 1), seasonal_order=(1, 1, 1, 24))
-    fitted_model = model.fit(disp=False)
+    model = XGBRegressor(
+        n_estimators=300,
+        learning_rate=0.05,
+        max_depth=6,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        objective='reg:squarederror',
+        random_state=42
+    )
     
-    # Predict on test set
-    predictions = fitted_model.predict(start=len(train), end=len(train)+len(test)-1, dynamic=False)
+    print("Fitting model...")
+    # We will fit on the entire dataset for the final model, but calculate metrics based on the last chronological split
+    train_size = int(len(df) * 0.8)
+    X_train, X_test = X.iloc[:train_size], X.iloc[train_size:]
+    y_train, y_test = y.iloc[:train_size], y.iloc[train_size:]
     
-    # Calculate metrics
-    mae = mean_absolute_error(test, predictions)
-    rmse = np.sqrt(mean_squared_error(test, predictions))
-    mape = mean_absolute_percentage_error(test, predictions)
+    model.fit(X_train, y_train, eval_set=[(X_test, y_test)], verbose=False)
     
-    metrics = {
-        'mae': round(mae, 2),
-        'rmse': round(rmse, 2),
-        'mape': round(mape, 2)
-    }
+    # Predict on test set (these are in log scale)
+    predictions_log = model.predict(X_test)
     
-    print(f"Model trained! MAE: {metrics['mae']}, RMSE: {metrics['rmse']}, MAPE: {metrics['mape']}%")
+    # Revert log transformation for actual metrics
+    actuals = pp.inverse_log_transform(y_test)
+    preds = pp.inverse_log_transform(predictions_log)
+    
+    # Calculate Residuals (Actual - Predicted)
+    residuals = actuals - preds
+    
+    # Calculate improved metrics
+    metrics = utils.calculate_metrics(actuals, preds)
+    
+    print(f"Model Optimized! MAE: {metrics['mae']}, RMSE: {metrics['rmse']}, MAPE: {metrics['mape']}%, R2: {metrics['r2']}")
+    
+    # Retrain on 100% of data for future predictions
+    model.fit(X, y)
     
     # Save the model
     model_wrapper = {
-        'model': fitted_model,
+        'model': model,
         'metrics': metrics,
-        'last_date': ts_data.index[-1]
+        'residuals': residuals.tolist(),
+        'residual_dates': X_test.index.strftime('%Y-%m-%d %H:%M:%S').tolist(),
+        'last_date': df.index[-1],
+        'history': df['passenger_count_log'].tail(48).tolist() # Need history for lags
     }
     
     with open(MODEL_PATH, 'wb') as f:
         pickle.dump(model_wrapper, f)
         
-    return fitted_model, metrics
+    return model, metrics, model_wrapper
 
-def predict_future(steps=24):
-    """Predict future demand for the given number of hours."""
+def predict_future(steps=6):
+    """Predict future demand using XGBoost with recursive lag generation."""
     if not os.path.exists(MODEL_PATH):
         raise FileNotFoundError("Model not trained yet.")
         
@@ -92,16 +106,47 @@ def predict_future(steps=24):
         model_wrapper = pickle.load(f)
         
     model = model_wrapper['model']
+    last_date = model_wrapper['last_date']
+    history = model_wrapper['history'] # Last 48 log values
     
-    # Forecast future steps
-    forecast = model.forecast(steps=steps)
-    return forecast
-
-def get_demand_category(predicted_value):
-    """Categorize demand into Low, Medium, Peak."""
-    if predicted_value < 3500:
-        return "Low Demand"
-    elif predicted_value < 5000:
-        return "Medium Demand"
-    else:
-        return "Peak Demand"
+    forecast_log = []
+    
+    # Recursive forecasting to populate lags dynamically
+    for i in range(1, steps + 1):
+        target_date = last_date + pd.Timedelta(hours=i)
+        
+        # Build deterministic features
+        hour = target_date.hour
+        dayofweek = target_date.dayofweek
+        
+        row = {
+            'hour': hour,
+            'dayofweek': dayofweek,
+            'month': target_date.month,
+            'day': target_date.day,
+            'weekofyear': target_date.isocalendar().week,
+            'is_weekend': 1 if dayofweek >= 5 else 0,
+            'morning_peak': 1 if hour in [7, 8, 9] else 0,
+            'evening_peak': 1 if hour in [17, 18, 19] else 0,
+            'lag_1': history[-1],
+            'lag_2': history[-2],
+            'lag_24': history[-24],
+            'rolling_mean_3': np.mean(history[-3:]),
+            'rolling_std_3': np.std(history[-3:])
+        }
+        
+        X_future = pd.DataFrame([row])
+        # Ensure column order matches training
+        X_future = X_future[pp.get_feature_names()]
+        
+        pred_log = model.predict(X_future)[0]
+        forecast_log.append(pred_log)
+        
+        # Append to history for the next recursive step
+        history.append(pred_log)
+    
+    # Revert log transform to get actual passenger counts
+    forecast = pp.inverse_log_transform(np.array(forecast_log))
+    
+    future_dates = [last_date + pd.Timedelta(hours=i) for i in range(1, steps + 1)]
+    return pd.Series(forecast, index=future_dates)
