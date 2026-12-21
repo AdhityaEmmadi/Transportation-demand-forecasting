@@ -2,29 +2,31 @@ import pandas as pd
 import numpy as np
 import pickle
 import os
-import warnings
+from pathlib import Path
 from xgboost import XGBRegressor
-from sklearn.model_selection import TimeSeriesSplit
 
 import preprocessing as pp
 import utils
 
-warnings.filterwarnings("ignore")
-
-MODEL_PATH = 'xgboost_model.pkl'
-DATA_PATH = 'dataset/transport_data.csv'
+ROOT = Path(__file__).resolve().parent
+MODEL_PATH = ROOT / '.transit-model-v2.pkl'
+DATA_PATH = ROOT / 'dataset' / 'transport_data.csv'
 
 def load_and_preprocess_data(filepath=DATA_PATH):
     if not os.path.exists(filepath):
         raise FileNotFoundError(f"Dataset not found at {filepath}. Please generate it first.")
         
     df = pd.read_csv(filepath)
-    df['datetime'] = pd.to_datetime(df['datetime'])
+    df['datetime'] = pd.to_datetime(df['datetime']).dt.floor('h')
     df.set_index('datetime', inplace=True)
     df = df.sort_index()
     
     # Ensure frequency is hourly
-    df = df.asfreq('H')
+    if df.index.has_duplicates:
+        raise ValueError("Expected one observation per hour.")
+    if df.empty or df['passenger_count'].lt(0).any():
+        raise ValueError("Passenger counts must be nonnegative and the dataset nonempty.")
+    df = df.asfreq('h')
     df['passenger_count'] = df['passenger_count'].ffill()
     
     # Run the advanced preprocessing pipeline
@@ -32,83 +34,64 @@ def load_and_preprocess_data(filepath=DATA_PATH):
     
     return df
 
-def train_model(df, force_retrain=False):
-    if os.path.exists(MODEL_PATH) and not force_retrain:
-        print("Loading existing optimized XGBoost model...")
-        with open(MODEL_PATH, 'rb') as f:
-            model_wrapper = pickle.load(f)
-            return model_wrapper['model'], model_wrapper['metrics'], model_wrapper['residuals']
-            
-    print("Training XGBoost model using TimeSeriesSplit on full dataset...")
-    
-    X, y = pp.prepare_features(df)
-    
-    # TimeSeriesSplit CV
-    tscv = TimeSeriesSplit(n_splits=3)
-    
-    model = XGBRegressor(
-        n_estimators=300,
-        learning_rate=0.05,
-        max_depth=6,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        objective='reg:squarederror',
-        random_state=42
+def make_model():
+    return XGBRegressor(
+        n_estimators=300, learning_rate=0.05, max_depth=6, subsample=0.8,
+        colsample_bytree=0.8, objective='reg:squarederror', random_state=42,
+        n_jobs=2,
     )
-    
-    print("Fitting model...")
-    # We will fit on the entire dataset for the final model, but calculate metrics based on the last chronological split
-    train_size = int(len(df) * 0.8)
+
+
+def train_model(df, force_retrain=False):
+    # Only load the local cache produced by this code. Never use the legacy pickle.
+    model_path = Path(MODEL_PATH)
+    if model_path.exists() and not force_retrain:
+        with model_path.open('rb') as f:
+            wrapper = pickle.load(f)
+        return wrapper['model'], wrapper['metrics'], wrapper
+
+    X, y = pp.prepare_features(df)
+    train_size = int(len(X) * 0.8)
     X_train, X_test = X.iloc[:train_size], X.iloc[train_size:]
     y_train, y_test = y.iloc[:train_size], y.iloc[train_size:]
-    
-    model.fit(X_train, y_train, eval_set=[(X_test, y_test)], verbose=False)
-    
-    # Predict on test set (these are in log scale)
-    predictions_log = model.predict(X_test)
-    
-    # Revert log transformation for actual metrics
+    model = make_model()
+    model.fit(X_train, y_train)
     actuals = pp.inverse_log_transform(y_test)
-    preds = pp.inverse_log_transform(predictions_log)
-    
-    # Calculate Residuals (Actual - Predicted)
+    preds = np.maximum(0, pp.inverse_log_transform(model.predict(X_test)))
     residuals = actuals - preds
-    
-    # Calculate improved metrics
     metrics = utils.calculate_metrics(actuals, preds)
-    
-    print(f"Model Optimized! MAE: {metrics['mae']}, RMSE: {metrics['rmse']}, MAPE: {metrics['mape']}%, R2: {metrics['r2']}")
-    
-    # Retrain on 100% of data for future predictions
+
+    # The dashboard metrics above are one-step; this refit powers live forecasts.
     model.fit(X, y)
-    
-    # Save the model
-    model_wrapper = {
+    wrapper = {
         'model': model,
         'metrics': metrics,
         'residuals': residuals.tolist(),
         'residual_dates': X_test.index.strftime('%Y-%m-%d %H:%M:%S').tolist(),
         'last_date': df.index[-1],
-        'history': df['passenger_count_log'].tail(48).tolist() # Need history for lags
+        'history': df['passenger_count_log'].tail(48).tolist(),
     }
-    
-    with open(MODEL_PATH, 'wb') as f:
-        pickle.dump(model_wrapper, f)
-        
-    return model, metrics, model_wrapper
+    temp_path = model_path.with_suffix('.tmp')
+    with temp_path.open('wb') as f:
+        pickle.dump(wrapper, f)
+    temp_path.replace(model_path)
+    return model, metrics, wrapper
+
 
 def predict_future(steps=6):
-    """Predict future demand using XGBoost with recursive lag generation."""
-    if not os.path.exists(MODEL_PATH):
-        raise FileNotFoundError("Model not trained yet.")
-        
+    """Load the locally trained model and forecast recursively."""
     with open(MODEL_PATH, 'rb') as f:
-        model_wrapper = pickle.load(f)
-        
-    model = model_wrapper['model']
-    last_date = model_wrapper['last_date']
-    history = model_wrapper['history'] # Last 48 log values
-    
+        wrapper = pickle.load(f)
+    return forecast_from(wrapper['model'], wrapper['last_date'], wrapper['history'], steps)
+
+
+def forecast_from(model, last_date, history, steps):
+    """Forecast without reading observations after the forecast origin."""
+    if not 1 <= steps <= 24:
+        raise ValueError("Forecast horizon must be between 1 and 24 hours.")
+    history = list(history)
+    if len(history) < 24:
+        raise ValueError("At least 24 hourly observations are required.")
     forecast_log = []
     
     # Recursive forecasting to populate lags dynamically
@@ -132,7 +115,7 @@ def predict_future(steps=6):
             'lag_2': history[-2],
             'lag_24': history[-24],
             'rolling_mean_3': np.mean(history[-3:]),
-            'rolling_std_3': np.std(history[-3:])
+            'rolling_std_3': np.std(history[-3:], ddof=1)
         }
         
         X_future = pd.DataFrame([row])
@@ -146,7 +129,7 @@ def predict_future(steps=6):
         history.append(pred_log)
     
     # Revert log transform to get actual passenger counts
-    forecast = pp.inverse_log_transform(np.array(forecast_log))
+    forecast = np.maximum(0, pp.inverse_log_transform(np.array(forecast_log)))
     
     future_dates = [last_date + pd.Timedelta(hours=i) for i in range(1, steps + 1)]
     return pd.Series(forecast, index=future_dates)
