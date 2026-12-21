@@ -4,3 +4,7 @@ __pycache__/
 sarima_model.pkl
 .env
 .DS_Store
+
+.venv/
+.pytest_cache/
+.transit-model-v2.pkl

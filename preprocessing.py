@@ -1,17 +1,6 @@
 import pandas as pd
 import numpy as np
 
-def remove_outliers_iqr(df, column='passenger_count'):
-    """Detect and remove extreme outliers using the IQR method."""
-    Q1 = df[column].quantile(0.25)
-    Q3 = df[column].quantile(0.75)
-    IQR = Q3 - Q1
-    
-    lower = Q1 - 1.5 * IQR
-    upper = Q3 + 1.5 * IQR
-    
-    return df[(df[column] >= lower) & (df[column] <= upper)]
-
 def apply_smoothing(df, column='passenger_count', window=3):
     """Apply rolling average smoothing to reduce noisy fluctuations."""
     df[column] = df[column].rolling(window=window).mean()
@@ -65,7 +54,7 @@ def create_advanced_features(df):
 
 def preprocess_pipeline(df):
     """Runs the entire preprocessing pipeline and returns cleaned data."""
-    df = remove_outliers_iqr(df)
+    df = df.copy()
     df = apply_smoothing(df)
     df = log_transform(df)
     df = create_advanced_features(df)
