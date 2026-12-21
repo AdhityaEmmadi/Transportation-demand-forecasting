@@ -20,13 +20,14 @@ document.addEventListener('DOMContentLoaded', function() {
     // Set minimum datetime for input to be the last date in dataset
     const datetimeInput = document.getElementById('targetDatetime');
     if (datetimeInput && typeof lastDate !== 'undefined') {
-        // Format lastDate for datetime-local input (YYYY-MM-DDThh:mm)
-        const d = new Date(lastDate);
-        // Add 1 hour to minimum time
-        d.setHours(d.getHours() + 1);
-        const isoString = d.toISOString().slice(0, 16);
-        datetimeInput.min = isoString;
-        datetimeInput.value = isoString;
+        // Treat the dataset timestamps as timezone-free, even in other browser timezones.
+        const base = Date.parse(lastDate.replace(' ', 'T') + 'Z');
+        const hour = 3600000;
+        const inputValue = (h) => new Date(base + h * hour).toISOString().slice(0, 16);
+        datetimeInput.min = inputValue(1);
+        datetimeInput.max = inputValue(24);
+        datetimeInput.step = 3600;
+        datetimeInput.value = inputValue(1);
     }
 
     // Handle Prediction Form Submission
@@ -142,48 +143,6 @@ document.addEventListener('DOMContentLoaded', function() {
             if (document.getElementById('plot_seasonal') && typeof plotSeasonalData !== 'undefined') Plotly.relayout('plot_seasonal', update);
             if (document.getElementById('plot_forecast') && typeof plotForecastData !== 'undefined') Plotly.relayout('plot_forecast', update);
         }, 100);
-    }
-
-    // Upload Form Logic
-    const uploadForm = document.getElementById('uploadForm');
-    const uploadBtn = document.getElementById('uploadBtn');
-    
-    if (uploadForm) {
-        uploadForm.addEventListener('submit', async function(e) {
-            e.preventDefault();
-            
-            const fileInput = document.getElementById('csvFile');
-            if (fileInput.files.length === 0) return;
-            
-            const file = fileInput.files[0];
-            const formData = new FormData();
-            formData.append('file', file);
-            
-            const originalBtnHtml = uploadBtn.innerHTML;
-            uploadBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Uploading...';
-            uploadBtn.disabled = true;
-            
-            try {
-                const response = await fetch('/upload', {
-                    method: 'POST',
-                    body: formData
-                });
-                
-                const data = await response.json();
-                if (response.ok) {
-                    alert(data.success);
-                    window.location.reload(); // Reload to show new data
-                } else {
-                    alert('Error: ' + data.error);
-                }
-            } catch (error) {
-                console.error('Error:', error);
-                alert('An error occurred during upload.');
-            } finally {
-                uploadBtn.innerHTML = originalBtnHtml;
-                uploadBtn.disabled = false;
-            }
-        });
     }
 
 });
