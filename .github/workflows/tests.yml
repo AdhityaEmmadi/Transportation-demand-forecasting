@@ -18,3 +18,10 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements.txt pytest==8.3.5
       - run: python -m pytest -q
+      - name: Build container and verify live HTTP
+        run: |
+          docker build -t transitai-ci .
+          docker run --rm -d --name transitai-ci -p 5000:5000 transitai-ci
+          trap 'docker logs transitai-ci; docker stop transitai-ci' EXIT
+          curl --fail --retry 12 --retry-all-errors --retry-delay 2 http://127.0.0.1:5000/healthz
+          curl --fail http://127.0.0.1:5000/api/v3/forecast?station=459\&hours=6
