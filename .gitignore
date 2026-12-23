@@ -8,3 +8,5 @@ sarima_model.pkl
 .venv/
 .pytest_cache/
 .transit-model-v2.pkl
+
+mlruns/
