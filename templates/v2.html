@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TransitAI 2.0 | Real-world ridership forecasting</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#08121f;color:#e4edf6}*{box-sizing:border-box}body{margin:0}main,nav{max-width:1120px;margin:auto;padding:24px}nav{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #294053}a{color:#73cfff}h1{font-size:clamp(2rem,5vw,3.4rem);margin:12px 0}h2{font-size:1.2rem}p{color:#aec0d1;line-height:1.65}.tag{color:#38d9bb;text-transform:uppercase;font-size:.8rem;letter-spacing:.13em}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:14px}.card,.panel{background:#101d2e;padding:20px;border-radius:14px;border:1px solid #294053}.card strong{display:block;font-size:1.7rem;color:#38d9bb;margin:7px 0}.card small{color:#aec0d1}.panel{margin-top:20px}.table{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{padding:12px;text-align:right;border-bottom:1px solid #294053}th:first-child,td:first-child{text-align:left}th{color:#aec0d1}tr.selected{background:#173b3c}.notice{border-left:3px solid #f6bd67;padding:8px 14px}#forecast{height:390px}footer{padding:20px 0;color:#aec0d1}button,input{font:inherit;padding:10px;border:1px solid #527083;border-radius:6px}button{background:#38d9bb;color:#08121f;cursor:pointer}input{width:90px}@media(max-width:600px){main,nav{padding:15px}.panel,.card{padding:14px}#forecast{height:310px}}
+</style></head>
+<body><nav><strong>TRANSIT<span style="color:#38d9bb">AI</span> / 02</strong><a href="/legacy">Original synthetic demo</a></nav>
+<main><div class="tag">Real data · Time-ordered evaluation</div><h1>Forecast subway demand.</h1>
+<p>{{ report.station }} · Queens, New York · MTA station ID {{ report.station_id }}. Historical snapshot, not a live service.</p>
+{% set metric=report.test[report.selected]['24'] %}
+<div class="grid">
+<div class="card">Observed hours<strong>{{ report.observed_hours }}</strong><small>{{ report.missing_hours }} missing hours excluded from targets</small></div>
+<div class="card">24h test MAE<strong>{{ '%.2f'|format(metric.mae) }}</strong><small>Passenger estimates per hour</small></div>
+<div class="card">24h test WAPE<strong>{{ '%.2f'|format(metric.wape_pct) }}%</strong><small>Absolute error / total ridership</small></div>
+<div class="card">Interval coverage<strong>{{ '%.1f'|format(report.interval.holdout_coverage*100) }}%</strong><small>90% nominal; historical test only</small></div>
+</div>
+<section class="panel"><h2>Last seven days + next 24 hours</h2><p>Forecast origin: {{ report.end }} New York local time. The band uses calibration-period residuals.</p><div id="forecast" role="img" aria-label="Recorded ridership and 24-hour forecast with uncertainty interval"></div>
+<label for="hours">Forecast horizon (1–24 hours)</label> <input id="hours" type="number" min="1" max="24" value="6"> <button id="go">Get forecast</button><p id="result" role="status"></p></section>
+<section class="panel"><h2>Model benchmark</h2><p>Candidate selected by validation MAE before the final holdout, not by the lowest test score. Models are evaluated on the same observed target hours; lower is better.</p>
+<div class="table"><table><thead><tr><th>Model</th><th>6h MAE</th><th>24h MAE</th><th>24h RMSE</th><th>24h WAPE</th></tr></thead><tbody>
+{% for name,m in report.test.items() %}<tr class="{{ 'selected' if name==report.selected else '' }}"><td>{{ name|replace('_',' ') }}{% if name==report.selected %} · selected{% endif %}</td><td>{{ '%.2f'|format(m['6'].mae) }}</td><td>{{ '%.2f'|format(m['24'].mae) }}</td><td>{{ '%.2f'|format(m['24'].rmse) }}</td><td>{{ '%.2f'|format(m['24'].wape_pct) }}%</td></tr>{% endfor %}
+</tbody></table></div><p>Test starts {{ report.partitions.test_start }}. Origins every six hours; horizons overlap. The raw-count recursive reference adapts the original architecture for a fair comparison.</p></section>
+<section class="panel"><h2>Data & limitations</h2><p class="notice">One station, April–October 2024. Estimates of subway entrances, not measured train occupancy or a service recommendation. Missing observations remain missing. Historical performance and nominal intervals do not guarantee future accuracy.</p><p><a href="https://data.ny.gov/Transportation/MTA-Subway-Hourly-Ridership-2020-2024/wujg-7c2s">Official MTA data</a> · <a href="/api/v2/benchmark">Benchmark JSON</a> · <a href="/api/v2/forecast?hours=24">Forecast API</a></p></section>
+<footer>TransitAI · Applied ML engineering research demo</footer></main>
+<script>
+const chart={{ chart|safe }};
+if(window.Plotly) Plotly.newPlot('forecast',chart.data,chart.layout,{responsive:true,displaylogo:false});
+document.getElementById('go').addEventListener('click',async()=>{const r=document.getElementById('result');try{const h=document.getElementById('hours').value;const resp=await fetch('/api/v2/forecast?hours='+encodeURIComponent(h));const data=await resp.json();if(!resp.ok){r.textContent=data.error;return}const f=data.forecast.at(-1);r.textContent=f.timestamp+' · '+Math.round(f.forecast)+' expected riders (range '+Math.round(f.lower)+'–'+Math.round(f.upper)+')';}catch{r.textContent='Forecast unavailable. Try again.'}});
+</script></body></html>
