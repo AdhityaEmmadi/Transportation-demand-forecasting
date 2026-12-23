@@ -21,21 +21,21 @@ def client(tmp_path_factory):
 
 
 def test_cold_and_warm_dashboard_show_residuals(client):
-    cold = client.get('/')
+    cold = client.get('/legacy')
     assert cold.status_code == 200
     assert b'One-step residuals' in cold.data
     assert b'Forecast (6h)' in cold.data
     app.df = None
     app.metrics = None
     app.model_wrapper = None
-    warm = client.get('/')
+    warm = client.get('/legacy')
     assert warm.status_code == 200
     assert b'One-step residuals' in warm.data
 
 
 @pytest.mark.parametrize('hours', [1, 24])
 def test_supported_horizon(client, hours):
-    client.get('/')
+    client.get('/legacy')
     target = app.df.index[-1] + pd.Timedelta(hours=hours)
     response = client.post('/predict', json={'datetime': target.isoformat()})
     assert response.status_code == 200
@@ -45,7 +45,7 @@ def test_supported_horizon(client, hours):
 
 @pytest.mark.parametrize('minutes', [0, 30, 90, 1441, 1500])
 def test_invalid_horizon(client, minutes):
-    client.get('/')
+    client.get('/legacy')
     target = app.df.index[-1] + pd.Timedelta(minutes=minutes)
     assert client.post('/predict', json={'datetime': target.isoformat()}).status_code == 400
 

@@ -1,0 +1,28 @@
+{
+  "459": {
+    "recent_mean": 308.75435816164816,
+    "reference_mean": 287.6770833333333,
+    "relative_mean_change_pct": 7.326713196647808,
+    "missing_fraction": 0.06101190476190476,
+    "historical_test_interval_coverage": 0.8736658932714617,
+    "flags": [
+      "missing observations >2%"
+    ]
+  },
+  "61": {
+    "recent_mean": 86.74212893553224,
+    "reference_mean": 88.29367469879519,
+    "relative_mean_change_pct": -1.7572558493639434,
+    "missing_fraction": 0.00744047619047619,
+    "historical_test_interval_coverage": 0.9144951140065146,
+    "flags": []
+  },
+  "602": {
+    "recent_mean": 3054.3229166666665,
+    "reference_mean": 2935.78125,
+    "relative_mean_change_pct": 4.037823549239798,
+    "missing_fraction": 0.0,
+    "historical_test_interval_coverage": 0.8733515234197362,
+    "flags": []
+  }
+}

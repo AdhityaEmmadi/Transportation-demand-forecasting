@@ -1,6 +1,9 @@
 from flask import Flask, render_template, request, jsonify
 import pandas as pd
 import json
+from functools import lru_cache
+import forecast_v2
+import transit_core
 import plotly
 import plotly.express as px
 import plotly.graph_objects as go
@@ -20,6 +23,8 @@ model_wrapper = None
 @app.before_request
 def initialize():
     global df, metrics, model_wrapper
+    if request.endpoint not in {'dashboard', 'predict_demand'}:
+        return
     if df is None:
         try:
             # Load and preprocess dataset (includes log transform, smoothing, etc)
@@ -29,7 +34,7 @@ def initialize():
         except Exception as e:
             print(f"Initialization error: {e}")
 
-@app.route('/')
+@app.route('/legacy')
 def dashboard():
     # If initialization failed (e.g. no dataset generated yet)
     if df is None:
@@ -135,6 +140,110 @@ def predict_demand():
     except Exception:
         app.logger.exception('Forecast failed')
         return jsonify(error='Forecast failed.'), 500
+
+@lru_cache(maxsize=1)
+def real_model():
+    series = forecast_v2.load_data()
+    regressor, report = forecast_v2.train_and_evaluate(series)
+    return series, regressor, report
+
+
+@app.get("/single-station")
+def real_dashboard():
+    series, regressor, report = real_model()
+    projected = forecast_v2.forecast(series, regressor, report)
+    recent = series.tail(168)
+    chart = go.Figure()
+    chart.add_trace(go.Scatter(x=recent.index, y=recent, mode="lines", name="Recorded estimate", line=dict(color="#38d9bb")))
+    chart.add_trace(go.Scatter(x=projected.index, y=projected.lower, line=dict(width=0), showlegend=False))
+    chart.add_trace(go.Scatter(x=projected.index, y=projected.upper, line=dict(width=0), fill="tonexty", fillcolor="rgba(93,190,255,.2)", name="90% nominal interval"))
+    chart.add_trace(go.Scatter(x=projected.index, y=projected.forecast, name="Forecast", line=dict(color="#78baff",dash="dash")))
+    chart.update_layout(template="plotly_dark", paper_bgcolor="#101d2e",plot_bgcolor="#101d2e",margin=dict(l=40,r=15,t=15,b=45),yaxis_title="Hourly riders",legend=dict(orientation="h"))
+    return render_template("v2.html",report=report, chart=json.dumps(chart,cls=plotly.utils.PlotlyJSONEncoder), latest=projected.to_dict("records"))
+
+
+@app.get("/api/v2/forecast")
+def real_forecast():
+    try:
+        horizon = int(request.args.get("hours","24"))
+        if not 1 <= horizon <= 24:
+            raise ValueError
+    except (TypeError,ValueError):
+        return jsonify(error="hours must be an integer between 1 and 24"),400
+    series, regressor, report = real_model()
+    frame = forecast_v2.forecast(series,regressor,report,horizon)
+    return jsonify(station=report["station"], model=report["selected"], origin=str(series.index[-1]),
+                   timezone="America/New_York (local wall clock)", data_kind="historical station-level estimates",
+                   forecast=[{"timestamp":str(ts), **{k:round(float(v),2) for k,v in row.items()}} for ts,row in frame.iterrows()])
+
+
+@app.get("/api/v2/benchmark")
+def real_benchmark():
+    return jsonify(real_model()[2])
+
+
+@app.get("/healthz")
+def health():
+    advanced_model()
+    return jsonify(status="ready")
+
+
+@lru_cache(maxsize=1)
+def advanced_model():
+    return transit_core.read_registry(), transit_core.load_snapshots()
+
+
+def station_from_request():
+    station = int(request.args.get("station","459"))
+    if station not in transit_core.STATIONS:
+        raise ValueError("Unknown station")
+    return station
+
+
+@app.get("/")
+def advanced_dashboard():
+    try:
+        station = station_from_request()
+    except (TypeError,ValueError):
+        return render_template("error.html",message="Unknown station."),400
+    registry, data = advanced_model()
+    report=registry["report"]
+    detail=report["stations"][str(station)]
+    series=data[station,2025]
+    projected=transit_core.predict_registry(registry,station,series)
+    chart=go.Figure()
+    recent=series.tail(168)
+    chart.add_trace(go.Scatter(x=recent.index,y=recent,mode="lines",name="Observed estimate",line=dict(color="#38d9bb")))
+    chart.add_trace(go.Scatter(x=projected.index,y=projected.lower,line=dict(width=0),showlegend=False))
+    chart.add_trace(go.Scatter(x=projected.index,y=projected.upper,line=dict(width=0),fill="tonexty",fillcolor="rgba(93,190,255,.20)",name="90% nominal interval"))
+    chart.add_trace(go.Scatter(x=projected.index,y=projected.forecast,name="Forecast",line=dict(color="#78baff",dash="dash")))
+    chart.update_layout(template="plotly_dark",paper_bgcolor="#101d2e",plot_bgcolor="#101d2e",margin=dict(l=40,r=15,t=15,b=45),yaxis_title="Hourly rider entries",legend=dict(orientation="h"))
+    return render_template("v3.html",details=detail,report=report,stations=transit_core.STATIONS,station=station,
+                           chart=json.dumps(chart,cls=plotly.utils.PlotlyJSONEncoder))
+
+
+@app.get("/api/v3/forecast")
+def advanced_forecast():
+    try:
+        station=station_from_request()
+        horizon=int(request.args.get("hours","24"))
+        if not 1<=horizon<=24:
+            raise ValueError
+    except (TypeError,ValueError):
+        return jsonify(error="station must be 459, 61 or 602; hours must be an integer 1–24"),400
+    registry,data=advanced_model()
+    detail=registry["report"]["stations"][str(station)]
+    series=data[station,2025]
+    frame=transit_core.predict_registry(registry,station,series,horizon)
+    return jsonify(station_id=station,station=detail["station"],model=detail["selected"],
+                  forecast_origin=str(series.index[-1]),timezone="America/New_York (local wall clock)",
+                  forecast=[{"timestamp":str(ts),**{k:round(float(v),2) for k,v in row.items()}} for ts,row in frame.iterrows()])
+
+
+@app.get("/api/v3/benchmark")
+def advanced_benchmark():
+    return jsonify(advanced_model()[0]["report"])
+
 
 if __name__ == '__main__':
     app.run()
